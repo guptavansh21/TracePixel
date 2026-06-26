@@ -9,17 +9,19 @@
 
 <br>
 
-## 🚀 Overview
-**TracePixel** is a real-time Deepfake Detection web application. It features a custom API built with FastAPI and a highly interactive, Matrix-inspired UI. The entire application is containerized using Docker for seamless cloud deployment.
+## 🤔 What does TracePixel actually do?
+Ever wondered if that viral video you saw on the internet is actually real or just a really good AI trick? That's exactly the problem **TracePixel** solves! 🕵️‍♂️
+
+Simply drop any video into our app, and our smart AI engine scans it frame-by-frame to tell you if the video is **100% REAL** or a cleverly disguised **FAKE** (Deepfake). No complex coding or technical jargon required—just upload, analyze, and find out the truth instantly!
 
 ## ✨ Features
-- **Real-Time Analysis:** Fast and efficient video processing.
-- **Cyberpunk UI:** A sleek, hacker-style, responsive frontend.
-- **API First:** Robust backend powered by FastAPI.
-- **Cloud Ready:** Fully Dockerized and hosted on Hugging Face Spaces.
+- **Easy to Use:** Just drag, drop, and let the AI do the magic.
+- **Cyberpunk UI:** A sleek, hacker-style, interactive frontend.
+- **API First:** Robust and fast backend powered by FastAPI.
+- **Cloud Ready:** Fully Dockerized and hosted live 24/7 on Hugging Face Spaces.
 
 ## 🛠️ Tech Stack
-- **Backend:** Python, FastAPI, Uvicorn
+- **AI & Backend:** Python, FastAPI, Uvicorn
 - **Frontend:** HTML5, CSS3, Vanilla JavaScript
 - **Deployment:** Docker, Hugging Face Spaces
 
