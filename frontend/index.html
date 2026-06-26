@@ -1,0 +1,941 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TracePixel — Deepfake Detection</title>
+
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet" />
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            'tp-bg':      '#050a0e',
+            'tp-surface': '#091420',
+            'tp-border':  '#0d2a40',
+            'tp-green':   '#00ff9d',
+            'tp-cyan':    '#00e5ff',
+            'tp-red':     '#ff2255',
+            'tp-muted':   '#2a4d66',
+            'tp-text':    '#7aacc0',
+          },
+          fontFamily: {
+            mono: ['"Share Tech Mono"', 'monospace'],
+            sans: ['Inter', 'sans-serif'],
+          },
+        }
+      }
+    }
+  </script>
+
+  <style>
+    /* ── Reset & Base ───────────────────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; }
+
+    body {
+      background-color: #050a0e;
+      font-family: 'Inter', sans-serif;
+      color: #7aacc0;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    /* ── CRT scanlines overlay ──────────────────────────────────────── */
+    body::before {
+      content: '';
+      position: fixed;
+      inset: 0;
+      background: repeating-linear-gradient(
+        0deg,
+        transparent,
+        transparent 2px,
+        rgba(0,0,0,0.055) 2px,
+        rgba(0,0,0,0.055) 4px
+      );
+      pointer-events: none;
+      z-index: 200;
+    }
+
+    /* ── Dot-grid + ambient glow ────────────────────────────────────── */
+    body::after {
+      content: '';
+      position: fixed;
+      inset: 0;
+      background-image:
+        radial-gradient(ellipse 65% 45% at 12% 8%,  rgba(0,229,255,0.042) 0%, transparent 70%),
+        radial-gradient(ellipse 55% 38% at 88% 88%, rgba(0,255,157,0.038) 0%, transparent 70%),
+        linear-gradient(rgba(0,229,255,0.022) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(0,229,255,0.022) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 44px 44px, 44px 44px;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .z1 { position: relative; z-index: 1; }
+
+    /* ── Ticker ─────────────────────────────────────────────────────── */
+    @keyframes ticker {
+      from { transform: translateX(0); }
+      to   { transform: translateX(-50%); }
+    }
+    .ticker-inner {
+      display: flex;
+      width: max-content;
+      animation: ticker 30s linear infinite;
+    }
+
+    /* ── Title glitch ───────────────────────────────────────────────── */
+    @keyframes glitch {
+      0%,86%,100% { clip-path: none; transform: translate(0,0); color: #00ff9d; }
+      87% { clip-path: polygon(0 8%,100% 8%,100% 28%,0 28%);  transform: translate(-4px, 1px); color: #00e5ff; }
+      88% { clip-path: polygon(0 55%,100% 55%,100% 78%,0 78%); transform: translate(4px,-1px); color: #ff2255; }
+      89% { clip-path: none; transform: translate(0,0); color: #00ff9d; }
+    }
+    .title-glitch { animation: glitch 6s infinite; }
+
+    /* ── Drop-zone glow pulse ───────────────────────────────────────── */
+    @keyframes borderPulse {
+      0%,100% {
+        box-shadow: 0 0 12px rgba(0,229,255,0.18), inset 0 0 12px rgba(0,229,255,0.04);
+        border-color: rgba(0,229,255,0.28);
+      }
+      50% {
+        box-shadow: 0 0 30px rgba(0,229,255,0.44), inset 0 0 20px rgba(0,229,255,0.09);
+        border-color: rgba(0,229,255,0.66);
+      }
+    }
+
+    .drop-zone {
+      border: 2px dashed rgba(0,229,255,0.28);
+      background: rgba(0,229,255,0.018);
+      animation: borderPulse 3.4s ease-in-out infinite;
+      transition: border-color 0.25s, background 0.25s, box-shadow 0.25s;
+    }
+    .drop-zone.drag-over {
+      animation: none;
+      border: 2px dashed #00ff9d;
+      background: rgba(0,255,157,0.055);
+      box-shadow: 0 0 40px rgba(0,255,157,0.32), inset 0 0 30px rgba(0,255,157,0.06);
+    }
+    .drop-zone.file-loaded {
+      animation: none;
+      border: 2px solid #00ff9d;
+      background: rgba(0,255,157,0.03);
+      box-shadow: 0 0 20px rgba(0,255,157,0.2);
+    }
+
+    /* ── Corner brackets ────────────────────────────────────────────── */
+    .corner { position: absolute; width: 18px; height: 18px; }
+    .corner-tl { top:10px;    left:10px;  border-top:    2px solid rgba(0,229,255,0.45); border-left:   2px solid rgba(0,229,255,0.45); }
+    .corner-tr { top:10px;    right:10px; border-top:    2px solid rgba(0,229,255,0.45); border-right:  2px solid rgba(0,229,255,0.45); }
+    .corner-bl { bottom:10px; left:10px;  border-bottom: 2px solid rgba(0,229,255,0.45); border-left:   2px solid rgba(0,229,255,0.45); }
+    .corner-br { bottom:10px; right:10px; border-bottom: 2px solid rgba(0,229,255,0.45); border-right:  2px solid rgba(0,229,255,0.45); }
+    .corner-g  { border-color: rgba(0,255,157,0.55) !important; }
+
+    /* ── Analyze button ─────────────────────────────────────────────── */
+    .btn-scan {
+      position: relative; overflow: hidden;
+      background: transparent;
+      border: 1px solid #00ff9d;
+      color: #00ff9d;
+      font-family: 'Share Tech Mono', monospace;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      transition: color 0.3s, box-shadow 0.3s;
+      cursor: pointer;
+    }
+    .btn-scan::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(135deg, rgba(0,255,157,0.14), rgba(0,229,255,0.09));
+      transform: translateX(-100%);
+      transition: transform 0.38s ease;
+    }
+    .btn-scan:hover:not(:disabled)::before { transform: translateX(0); }
+    .btn-scan:hover:not(:disabled) {
+      color: #fff;
+      box-shadow: 0 0 22px rgba(0,255,157,0.5), 0 0 60px rgba(0,255,157,0.14);
+    }
+    .btn-scan:disabled {
+      opacity: 0.28; cursor: not-allowed;
+      border-color: #2a4d66; color: #2a4d66;
+    }
+
+    /* ── Laser animation ────────────────────────────────────────────── */
+    @keyframes laser {
+      0%   { top: -2px; opacity: 0; }
+      3%   { opacity: 1; }
+      97%  { opacity: 1; }
+      100% { top: 100%; opacity: 0; }
+    }
+    .laser-line {
+      position: absolute;
+      left: 0; right: 0; height: 2px;
+      background: linear-gradient(90deg, transparent 0%, #00ff9d 30%, #00e5ff 50%, #00ff9d 70%, transparent 100%);
+      box-shadow: 0 0 8px #00ff9d, 0 0 24px rgba(0,229,255,0.6), 0 2px 12px rgba(0,255,157,0.4);
+      animation: laser 2.2s linear infinite;
+      pointer-events: none;
+    }
+
+    /* ── Spinner rings ──────────────────────────────────────────────── */
+    @keyframes spin    { to { transform: rotate(360deg);  } }
+    @keyframes spinRev { to { transform: rotate(-360deg); } }
+    .ring-cw  { animation: spin    1.6s linear infinite; }
+    .ring-ccw { animation: spinRev 2.4s linear infinite; }
+
+    /* ── SVG gauge transition ───────────────────────────────────────── */
+    .gauge-arc { transition: stroke-dashoffset 1.6s cubic-bezier(0.16,1,0.3,1), stroke 0.4s ease; }
+
+    /* ── Progress bars ──────────────────────────────────────────────── */
+    .bar-track { background: rgba(0,229,255,0.07); border: 1px solid rgba(0,229,255,0.12); }
+    .bar-fake  { background: linear-gradient(90deg,#ff2255,#ff6685); box-shadow: 0 0 10px rgba(255,34,85,0.5);  transition: width 1.5s cubic-bezier(0.16,1,0.3,1); }
+    .bar-real  { background: linear-gradient(90deg,#00ff9d,#00e5ff); box-shadow: 0 0 10px rgba(0,255,157,0.5);  transition: width 1.5s cubic-bezier(0.16,1,0.3,1); }
+
+    /* ── Verdict glows ──────────────────────────────────────────────── */
+    .verdict-fake { color: #ff2255; text-shadow: 0 0 20px rgba(255,34,85,0.7),  0 0 60px rgba(255,34,85,0.3); }
+    .verdict-real { color: #00ff9d; text-shadow: 0 0 20px rgba(0,255,157,0.7),  0 0 60px rgba(0,255,157,0.3); }
+
+    /* ── Cards ──────────────────────────────────────────────────────── */
+    .results-card {
+      border: 1px solid rgba(0,229,255,0.12);
+      background: #091420;
+      box-shadow: 0 0 60px rgba(0,0,0,0.6), inset 0 1px 0 rgba(0,229,255,0.06);
+    }
+    .error-card {
+      border: 1px solid rgba(255,34,85,0.3);
+      background: rgba(255,34,85,0.04);
+      box-shadow: 0 0 30px rgba(255,34,85,0.1);
+    }
+    .stat-tile {
+      background: rgba(0,229,255,0.025);
+      border: 1px solid rgba(0,229,255,0.1);
+    }
+
+    /* ── Divider ────────────────────────────────────────────────────── */
+    .divider { height:1px; background: linear-gradient(90deg, transparent, rgba(0,229,255,0.15), transparent); }
+
+    /* ── Fade-in-up ─────────────────────────────────────────────────── */
+    @keyframes fadeUp {
+      from { opacity:0; transform: translateY(18px); }
+      to   { opacity:1; transform: translateY(0);    }
+    }
+    .fade-up { animation: fadeUp 0.55s ease both; }
+
+    /* ── Blinking cursor ────────────────────────────────────────────── */
+    @keyframes blink { 0%,49%{opacity:1} 50%,100%{opacity:0} }
+    .cursor::after { content:'█'; color:#00ff9d; animation: blink 1s step-end infinite; }
+
+    /* ── Hex logo ───────────────────────────────────────────────────── */
+    .hex { clip-path: polygon(50% 0%,95% 25%,95% 75%,50% 100%,5% 75%,5% 25%); }
+
+    /* ── Social icon links ──────────────────────────────────────────── */
+    .social-link {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 42px; height: 42px;
+      border-radius: 10px;
+      border: 1px solid rgba(0,229,255,0.18);
+      background: rgba(0,229,255,0.035);
+      color: rgba(0,229,255,0.45);
+      transition: transform 0.3s ease, border-color 0.3s ease,
+                  color 0.3s ease, box-shadow 0.3s ease, background 0.3s ease;
+      text-decoration: none;
+    }
+    .social-link:hover {
+      transform: translateY(-5px);
+      color: #00ff9d;
+      border-color: rgba(0,255,157,0.55);
+      background: rgba(0,255,157,0.06);
+      box-shadow: 0 0 18px rgba(0,255,157,0.38), 0 0 50px rgba(0,255,157,0.12), 0 6px 20px rgba(0,0,0,0.4);
+    }
+    /* Instagram gets a pink-ish tint on hover */
+    .social-link.insta:hover {
+      color: #ff79c6;
+      border-color: rgba(255,121,198,0.5);
+      background: rgba(255,121,198,0.055);
+      box-shadow: 0 0 18px rgba(255,121,198,0.35), 0 6px 20px rgba(0,0,0,0.4);
+    }
+    /* LinkedIn gets cyan */
+    .social-link.linkedin:hover {
+      color: #00e5ff;
+      border-color: rgba(0,229,255,0.55);
+      background: rgba(0,229,255,0.06);
+      box-shadow: 0 0 18px rgba(0,229,255,0.38), 0 6px 20px rgba(0,0,0,0.4);
+    }
+
+    /* ── Name glow ──────────────────────────────────────────────────── */
+    .name-glow {
+      color: #00ff9d;
+      text-shadow: 0 0 12px rgba(0,255,157,0.6), 0 0 30px rgba(0,255,157,0.25);
+    }
+
+    /* ── Footer separator animation ─────────────────────────────────── */
+    @keyframes scanLine {
+      0%   { left: -100%; }
+      100% { left: 100%; }
+    }
+    .footer-sep {
+      position: relative;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, rgba(0,229,255,0.12), transparent);
+      overflow: hidden;
+    }
+    .footer-sep::after {
+      content: '';
+      position: absolute;
+      top: 0; width: 40%;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, rgba(0,229,255,0.55), transparent);
+      animation: scanLine 4s ease-in-out infinite;
+    }
+
+    /* ── Scrollbar ──────────────────────────────────────────────────── */
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: #050a0e; }
+    ::-webkit-scrollbar-thumb { background: rgba(0,229,255,0.2); border-radius: 3px; }
+
+    /* ── Reduced motion ─────────────────────────────────────────────── */
+    @media (prefers-reduced-motion: reduce) {
+      .title-glitch, .ticker-inner, .laser-line, .ring-cw, .ring-ccw,
+      .footer-sep::after { animation: none; }
+    }
+  </style>
+</head>
+
+<body>
+<div class="z1 min-h-screen flex flex-col">
+
+  <div class="overflow-hidden h-7 flex-shrink-0" style="border-bottom:1px solid rgba(0,229,255,0.08);">
+    <div class="h-full flex items-center">
+      <div class="ticker-inner gap-20 text-xs" style="font-family:'Share Tech Mono',monospace; color:rgba(0,229,255,0.35);">
+        <span>[ SYS: TRACEPIXEL v2.4.1 ONLINE ]</span>
+        <span>[ NEURAL_ENGINE: ACTIVE ]</span>
+        <span>[ PIXEL_SCAN_RES: 4K ]</span>
+        <span>[ THREAT_DB: CURRENT ]</span>
+        <span>[ STATUS: AWAITING INPUT ]</span>
+        <span>[ ENCRYPTION: AES-256 ]</span>
+        <span>[ UPTIME: 99.97% ]</span>
+        <span>[ SYS: TRACEPIXEL v2.4.1 ONLINE ]</span>
+        <span>[ NEURAL_ENGINE: ACTIVE ]</span>
+        <span>[ PIXEL_SCAN_RES: 4K ]</span>
+        <span>[ THREAT_DB: CURRENT ]</span>
+        <span>[ STATUS: AWAITING INPUT ]</span>
+        <span>[ ENCRYPTION: AES-256 ]</span>
+        <span>[ UPTIME: 99.97% ]</span>
+      </div>
+    </div>
+  </div>
+
+  <header class="text-center pt-12 pb-10 px-4 max-w-2xl mx-auto w-full">
+
+    <div class="flex justify-center mb-7">
+      <div class="relative w-14 h-14">
+        <div class="hex w-full h-full flex items-center justify-center"
+             style="background:linear-gradient(135deg,rgba(0,229,255,0.12),rgba(0,255,157,0.08));
+                    border:1px solid rgba(0,229,255,0.25);">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+            <ellipse cx="12" cy="12" rx="10" ry="6" stroke="#00e5ff" stroke-width="1.4"/>
+            <circle cx="12" cy="12" r="3.5" stroke="#00ff9d" stroke-width="1.4"/>
+            <circle cx="12" cy="12" r="1.2" fill="#00ff9d"/>
+            <line x1="2"  y1="12" x2="5"  y2="12" stroke="#00e5ff" stroke-width="1.2" stroke-linecap="round"/>
+            <line x1="19" y1="12" x2="22" y2="12" stroke="#00e5ff" stroke-width="1.2" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div class="absolute inset-0 ring-cw rounded-full"
+             style="border:1px dashed rgba(0,229,255,0.22);"></div>
+      </div>
+    </div>
+
+    <h1 class="title-glitch text-6xl sm:text-7xl mb-3"
+        style="font-family:'Share Tech Mono',monospace; color:#00ff9d; letter-spacing:0.04em;
+               text-shadow: 0 0 28px rgba(0,255,157,0.45), 0 0 80px rgba(0,255,157,0.1);">
+      TracePixel
+    </h1>
+
+    <p class="text-xs tracking-widest uppercase mb-5"
+       style="color:rgba(0,229,255,0.5); letter-spacing:0.28em;">
+      Unmasking Deepfakes, One Pixel at a Time
+    </p>
+
+    <div class="flex items-center justify-center gap-3">
+      <div class="h-px w-20" style="background:linear-gradient(90deg,transparent,rgba(0,229,255,0.25));"></div>
+      <span class="text-xs" style="color:rgba(0,229,255,0.25); font-family:'Share Tech Mono',monospace;">◆</span>
+      <div class="h-px w-20" style="background:linear-gradient(270deg,transparent,rgba(0,229,255,0.25));"></div>
+    </div>
+  </header>
+
+  <main class="flex-1 max-w-xl mx-auto w-full px-4 pb-16 space-y-5">
+
+    <div id="upload-section">
+
+      <div id="drop-zone"
+           class="drop-zone relative rounded-xl p-10 text-center cursor-pointer"
+           onclick="document.getElementById('file-input').click()"
+           ondragover="onDragOver(event)"
+           ondragleave="onDragLeave(event)"
+           ondrop="onDrop(event)"
+           role="button" aria-label="Upload video file">
+
+        <span class="corner corner-tl"></span>
+        <span class="corner corner-tr"></span>
+        <span class="corner corner-bl"></span>
+        <span class="corner corner-br"></span>
+
+        <div id="icon-upload" class="flex justify-center mb-5">
+          <svg width="56" height="56" viewBox="0 0 56 56" fill="none">
+            <circle cx="28" cy="28" r="27" stroke="rgba(0,229,255,0.18)" stroke-width="1" stroke-dasharray="5 4"/>
+            <path d="M28 18v14" stroke="#00e5ff" stroke-width="1.6" stroke-linecap="round"/>
+            <path d="M21 25l7-7 7 7" stroke="#00e5ff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <rect x="18" y="36" width="20" height="2.5" rx="1.25" fill="rgba(0,229,255,0.25)"/>
+          </svg>
+        </div>
+
+        <div id="text-primary" class="text-base mb-1.5"
+             style="font-family:'Share Tech Mono',monospace; color:rgba(0,229,255,0.82);">
+          DROP VIDEO FILE HERE
+        </div>
+        <div id="text-secondary" class="text-xs"
+             style="color:rgba(0,229,255,0.32);">
+          or click to browse &mdash; .mp4 only
+        </div>
+
+        <div id="file-info" class="hidden mt-5 py-2.5 px-4 rounded-lg"
+             style="background:rgba(0,255,157,0.05); border:1px solid rgba(0,255,157,0.2);">
+          <div class="flex items-center justify-center gap-2.5 mb-1">
+            <svg width="15" height="15" viewBox="0 0 15 15" fill="none">
+              <path d="M2 7.5l4 4 7-8" stroke="#00ff9d" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span id="file-name" class="text-sm truncate max-w-xs"
+                  style="font-family:'Share Tech Mono',monospace; color:#00ff9d;"></span>
+          </div>
+          <div id="file-size" class="text-xs" style="color:rgba(0,255,157,0.45);"></div>
+        </div>
+
+        <input type="file" id="file-input" accept=".mp4,video/mp4"
+               class="hidden" onchange="onFileChange(event)" />
+      </div>
+
+      <button id="analyze-btn"
+              class="btn-scan w-full mt-4 py-4 rounded-xl text-sm"
+              disabled onclick="startAnalysis()">
+        ▶&nbsp;&nbsp;ANALYZE VIDEO
+      </button>
+    </div>
+
+    <div id="scanning-section" class="hidden">
+      <div class="relative rounded-xl overflow-hidden"
+           style="border:1px solid rgba(0,229,255,0.13); background:#091420;">
+
+        <span class="corner corner-tl corner-g"></span>
+        <span class="corner corner-tr corner-g"></span>
+        <span class="corner corner-bl corner-g"></span>
+        <span class="corner corner-br corner-g"></span>
+
+        <div class="relative overflow-hidden mx-6 mt-10 mb-5 rounded-lg"
+             style="height:150px; background:rgba(0,0,0,0.45); border:1px solid rgba(0,229,255,0.1);">
+          <div class="absolute inset-0"
+               style="background-image:linear-gradient(rgba(0,229,255,0.04) 1px,transparent 1px),
+                                       linear-gradient(90deg,rgba(0,229,255,0.04) 1px,transparent 1px);
+                      background-size:22px 22px;"></div>
+          <div class="laser-line"></div>
+          <div class="absolute" style="top:28%;left:18%;">
+            <div class="w-7 h-7 rounded-sm" style="border:1px solid rgba(0,229,255,0.5);">
+              <div class="absolute inset-1 rounded-sm" style="border:1px solid rgba(0,229,255,0.2);"></div>
+            </div>
+          </div>
+          <div class="absolute" style="top:52%;left:60%;">
+            <div class="w-5 h-5 rounded-sm" style="border:1px solid rgba(0,255,157,0.45);"></div>
+          </div>
+          <div class="absolute" style="top:65%;left:38%;">
+            <div class="w-4 h-4 rounded-sm" style="border:1px solid rgba(0,229,255,0.3);"></div>
+          </div>
+        </div>
+
+        <div class="px-6 pb-9 text-center">
+          <div class="cursor text-base mb-4"
+               style="font-family:'Share Tech Mono',monospace; color:#00ff9d;">
+            AI Engine Scanning Pixels...
+          </div>
+
+          <div class="flex justify-center items-center gap-2.5 mb-6">
+            <div class="w-9 h-9 rounded-full ring-cw"
+                 style="border:1.5px solid transparent; border-top-color:#00e5ff; border-right-color:rgba(0,229,255,0.2);"></div>
+            <div class="w-5 h-5 rounded-full ring-ccw"
+                 style="border:1.5px solid transparent; border-top-color:#00ff9d; border-left-color:rgba(0,255,157,0.2);"></div>
+          </div>
+
+          <div class="space-y-2 text-left max-w-xs mx-auto">
+            <div id="step-1" class="step-row flex items-center gap-2.5 opacity-30"
+                 style="font-family:'Share Tech Mono',monospace; font-size:0.72rem; color:rgba(0,229,255,0.75);">
+              <span class="step-icon">○</span><span>Extracting video frames</span>
+            </div>
+            <div id="step-2" class="step-row flex items-center gap-2.5 opacity-30"
+                 style="font-family:'Share Tech Mono',monospace; font-size:0.72rem; color:rgba(0,229,255,0.75);">
+              <span class="step-icon">○</span><span>Detecting face regions</span>
+            </div>
+            <div id="step-3" class="step-row flex items-center gap-2.5 opacity-30"
+                 style="font-family:'Share Tech Mono',monospace; font-size:0.72rem; color:rgba(0,229,255,0.75);">
+              <span class="step-icon">○</span><span>Running neural inference</span>
+            </div>
+            <div id="step-4" class="step-row flex items-center gap-2.5 opacity-30"
+                 style="font-family:'Share Tech Mono',monospace; font-size:0.72rem; color:rgba(0,229,255,0.75);">
+              <span class="step-icon">○</span><span>Compiling threat report</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="results-section" class="hidden">
+      <div class="results-card rounded-xl overflow-hidden">
+
+        <div class="flex items-center justify-between px-5 py-3"
+             style="background:rgba(0,229,255,0.035); border-bottom:1px solid rgba(0,229,255,0.09);">
+          <span style="font-family:'Share Tech Mono',monospace; font-size:0.68rem;
+                       letter-spacing:0.16em; color:rgba(0,229,255,0.45);">◆ ANALYSIS REPORT</span>
+          <span id="report-time"
+                style="font-family:'Share Tech Mono',monospace; font-size:0.68rem; color:rgba(0,229,255,0.28);"></span>
+        </div>
+
+        <div class="p-6 space-y-6">
+
+          <div class="text-center py-2">
+            <div class="text-xs tracking-widest uppercase mb-2.5"
+                 style="font-family:'Share Tech Mono',monospace; color:rgba(0,229,255,0.38);">
+              Final Verdict
+            </div>
+            <div id="verdict-text" class="text-5xl tracking-widest"
+                 style="font-family:'Share Tech Mono',monospace;">—</div>
+            <div id="verdict-sub" class="text-xs mt-2.5"
+                 style="color:rgba(0,229,255,0.32);"></div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div>
+            <div class="text-xs tracking-widest uppercase mb-4"
+                 style="font-family:'Share Tech Mono',monospace; color:rgba(0,229,255,0.38);">
+              Deepfake Confidence Score
+            </div>
+            <div class="flex items-center gap-6">
+
+              <div class="relative flex-shrink-0" style="width:118px;height:118px;">
+                <svg width="118" height="118" viewBox="0 0 120 120"
+                     style="transform:rotate(-90deg);">
+                  <circle cx="60" cy="60" r="50" fill="none"
+                          stroke="rgba(0,229,255,0.07)" stroke-width="8"/>
+                  <circle id="gauge-arc"
+                          cx="60" cy="60" r="50" fill="none"
+                          stroke="#00ff9d" stroke-width="8" stroke-linecap="round"
+                          stroke-dasharray="314.16" stroke-dashoffset="314.16"
+                          class="gauge-arc"/>
+                </svg>
+                <div class="absolute inset-0 flex flex-col items-center justify-center">
+                  <span id="gauge-num" class="text-xl"
+                        style="font-family:'Share Tech Mono',monospace; color:#00ff9d;">0%</span>
+                  <span class="text-xs" style="color:rgba(0,229,255,0.28);">confidence</span>
+                </div>
+              </div>
+
+              <div class="flex-1 space-y-4">
+                <div>
+                  <div class="flex justify-between text-xs mb-1.5"
+                       style="font-family:'Share Tech Mono',monospace; color:rgba(0,229,255,0.45);">
+                    <span>FAKE probability</span><span id="pct-fake">—</span>
+                  </div>
+                  <div class="bar-track rounded-full h-2">
+                    <div id="bar-fake" class="bar-fake h-full rounded-full" style="width:0%;"></div>
+                  </div>
+                </div>
+                <div>
+                  <div class="flex justify-between text-xs mb-1.5"
+                       style="font-family:'Share Tech Mono',monospace; color:rgba(0,229,255,0.45);">
+                    <span>REAL probability</span><span id="pct-real">—</span>
+                  </div>
+                  <div class="bar-track rounded-full h-2">
+                    <div id="bar-real" class="bar-real h-full rounded-full" style="width:0%;"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div>
+            <div class="text-xs tracking-widest uppercase mb-3"
+                 style="font-family:'Share Tech Mono',monospace; color:rgba(0,229,255,0.38);">
+              Scan Statistics
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+              <div class="stat-tile rounded-xl p-4">
+                <div class="mb-1.5"
+                     style="font-family:'Share Tech Mono',monospace; font-size:0.6rem;
+                            letter-spacing:0.14em; color:rgba(0,229,255,0.32); text-transform:uppercase;">
+                  Frames Analyzed
+                </div>
+                <div id="stat-frames" class="text-2xl"
+                     style="font-family:'Share Tech Mono',monospace; color:#00e5ff;">—</div>
+              </div>
+              <div class="stat-tile rounded-xl p-4">
+                <div class="mb-1.5"
+                     style="font-family:'Share Tech Mono',monospace; font-size:0.6rem;
+                            letter-spacing:0.14em; color:rgba(0,229,255,0.32); text-transform:uppercase;">
+                  Faces Detected
+                </div>
+                <div id="stat-faces" class="text-2xl"
+                     style="font-family:'Share Tech Mono',monospace; color:#00e5ff;">—</div>
+              </div>
+            </div>
+          </div>
+
+          <button onclick="resetUI()"
+                  class="w-full py-3 text-xs tracking-widest uppercase rounded-xl transition-all duration-300"
+                  style="background:transparent; border:1px solid rgba(0,229,255,0.14);
+                         color:rgba(0,229,255,0.38); font-family:'Share Tech Mono',monospace;"
+                  onmouseover="this.style.borderColor='rgba(0,229,255,0.38)';this.style.color='rgba(0,229,255,0.78)';"
+                  onmouseout="this.style.borderColor='rgba(0,229,255,0.14)';this.style.color='rgba(0,229,255,0.38)';">
+            ↺ &nbsp;Analyze Another Video
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div id="error-section" class="hidden">
+      <div class="error-card rounded-xl p-6">
+        <div class="flex items-start gap-4 mb-5">
+          <div class="flex-shrink-0 w-10 h-10 rounded-lg flex items-center justify-center"
+               style="background:rgba(255,34,85,0.1); border:1px solid rgba(255,34,85,0.3);">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+              <path d="M10 2.5L17.5 15.5H2.5L10 2.5z" stroke="#ff2255" stroke-width="1.5" stroke-linejoin="round"/>
+              <path d="M10 8.5v3.5" stroke="#ff2255" stroke-width="1.5" stroke-linecap="round"/>
+              <circle cx="10" cy="13.5" r="0.75" fill="#ff2255"/>
+            </svg>
+          </div>
+          <div>
+            <div class="text-sm mb-1" style="font-family:'Share Tech Mono',monospace; color:#ff2255;">
+              CONNECTION FAILED
+            </div>
+            <div id="error-msg" class="text-xs leading-relaxed"
+                 style="color:rgba(255,34,85,0.65);"></div>
+          </div>
+        </div>
+        <button onclick="resetUI()"
+                class="w-full py-3 text-xs tracking-widest uppercase rounded-xl transition-all duration-300"
+                style="background:transparent; border:1px solid rgba(255,34,85,0.28);
+                       color:rgba(255,34,85,0.55); font-family:'Share Tech Mono',monospace;"
+                onmouseover="this.style.borderColor='rgba(255,34,85,0.6)';this.style.color='#ff2255';"
+                onmouseout="this.style.borderColor='rgba(255,34,85,0.28)';this.style.color='rgba(255,34,85,0.55)';">
+          ↺ &nbsp;Try Again
+        </button>
+      </div>
+    </div>
+
+  </main>
+
+  <footer class="flex-shrink-0 mt-auto">
+
+    <div class="footer-sep mx-auto max-w-xl px-4"></div>
+
+    <div class="max-w-xl mx-auto px-4 pt-7 pb-9 text-center space-y-4">
+
+      <p class="text-xs tracking-widest"
+         style="font-family:'Share Tech Mono',monospace; letter-spacing:0.18em;
+                color:rgba(0,229,255,0.22);">
+        TRACEPIXEL &nbsp;·&nbsp; ALL ANALYSIS IS CONFIDENTIAL &nbsp;·&nbsp; NO DATA IS STORED
+      </p>
+
+      <p class="text-xs"
+         style="font-family:'Share Tech Mono',monospace; color:rgba(0,229,255,0.35);">
+        Developed by&nbsp;<span class="name-glow">Vansh</span>
+      </p>
+
+      <div class="flex items-center justify-center gap-3 pt-1">
+
+        <a href="https://github.com/guptavansh21"
+           target="_blank" rel="noopener noreferrer"
+           class="social-link" aria-label="GitHub">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+            <path fill-rule="evenodd" clip-rule="evenodd"
+              d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483
+                 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466
+                 -.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832
+                 .092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688
+                 -.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844
+                 c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651
+                 .64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855
+                 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
+          </svg>
+        </a>
+
+        <a href="https://www.linkedin.com/in/vansh-gupta-708237338/"
+           target="_blank" rel="noopener noreferrer"
+           class="social-link linkedin" aria-label="LinkedIn">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853
+                     0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046
+                     c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337
+                     7.433a2.062 2.062 0 01-2.063-2.065 2.064 2.064 0 112.063 2.065zm1.782
+                     13.019H3.555V9h3.564v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0
+                     23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0
+                     22.222 0h.003z"/>
+          </svg>
+        </a>
+
+        <a href="https://www.instagram.com/oye_vansh._._/"
+           target="_blank" rel="noopener noreferrer"
+           class="social-link insta" aria-label="Instagram">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919
+                     .058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149
+                     3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204
+                     0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849
+                     0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919
+                     1.266-.057 1.645-.069 4.849-.069zm0-2.163c-3.259 0-3.667.014-4.947.072
+                     -4.358.2-6.78 2.618-6.98 6.98-.059 1.281-.073 1.689-.073 4.948
+                     0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98
+                     1.281.058 1.689.072 4.948.072 3.259 0 3.668-.014 4.948-.072
+                     4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948
+                     0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98
+                     -1.281-.059-1.69-.073-4.949-.073zm0 5.838a6.162 6.162 0 100 12.324
+                     6.162 6.162 0 000-12.324zm0 10.162a4 4 0 110-8 4 4 0 010 8zm6.406-11.845
+                     a1.44 1.44 0 100 2.881 1.44 1.44 0 000-2.881z"/>
+          </svg>
+        </a>
+
+      </div>
+    </div>
+  </footer>
+
+</div><script>
+  /* ── State ──────────────────────────────────────────────────────── */
+  let selectedFile = null;
+  let stepTimer    = null;
+
+  /* ── File helpers ───────────────────────────────────────────────── */
+  function onFileChange(e) {
+    const f = e.target.files[0];
+    if (f) applyFile(f);
+  }
+
+  function onDragOver(e) {
+    e.preventDefault();
+    document.getElementById('drop-zone').classList.add('drag-over');
+  }
+
+  function onDragLeave(e) {
+    document.getElementById('drop-zone').classList.remove('drag-over');
+  }
+
+  function onDrop(e) {
+    e.preventDefault();
+    document.getElementById('drop-zone').classList.remove('drag-over');
+    const f = e.dataTransfer.files[0];
+    if (f && (f.type === 'video/mp4' || f.name.toLowerCase().endsWith('.mp4'))) {
+      applyFile(f);
+    } else {
+      showError('Invalid file type. Please drop an .mp4 video file.');
+    }
+  }
+
+  function applyFile(file) {
+    selectedFile = file;
+    const dz = document.getElementById('drop-zone');
+    dz.classList.remove('drag-over');
+    dz.classList.add('file-loaded');
+
+    document.getElementById('text-primary').textContent = 'Video Loaded';
+    document.getElementById('text-secondary').classList.add('hidden');
+    document.getElementById('icon-upload').classList.add('hidden');
+
+    document.getElementById('file-info').classList.remove('hidden');
+    document.getElementById('file-name').textContent = file.name;
+    document.getElementById('file-size').textContent =
+      `${(file.size / (1024 * 1024)).toFixed(2)} MB`;
+
+    document.getElementById('analyze-btn').disabled = false;
+  }
+
+  /* ── Section switcher ───────────────────────────────────────────── */
+  const SECTIONS = ['upload-section','scanning-section','results-section','error-section'];
+
+  function showSection(id) {
+    SECTIONS.forEach(s => {
+      const el = document.getElementById(s);
+      el.classList.add('hidden');
+      el.classList.remove('fade-up');
+    });
+    const target = document.getElementById(id);
+    target.classList.remove('hidden');
+    void target.offsetWidth; // force reflow so animation replays
+    target.classList.add('fade-up');
+  }
+
+  /* ── Step log animator ──────────────────────────────────────────── */
+  function runStepLog() {
+    const rows = document.querySelectorAll('.step-row');
+    rows.forEach(r => {
+      r.style.opacity = '0.3';
+      r.style.color   = 'rgba(0,229,255,0.75)';
+      r.querySelector('.step-icon').textContent = '○';
+    });
+    let i = 0;
+    stepTimer = setInterval(() => {
+      if (i < rows.length) {
+        rows[i].style.opacity = '1';
+        rows[i].style.color   = '#00ff9d';
+        rows[i].querySelector('.step-icon').textContent = '●';
+        i++;
+      } else {
+        clearInterval(stepTimer);
+      }
+    }, 950);
+  }
+
+  /* ── Analysis ───────────────────────────────────────────────────── */
+  async function startAnalysis() {
+    if (!selectedFile) return;
+
+    showSection('scanning-section');
+    runStepLog();
+
+    const body = new FormData();
+    body.append('file', selectedFile);
+
+    try {
+      const res = await fetch('/analyze-video', {
+        method: 'POST',
+        body,
+      });
+
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        throw new Error(`Server responded with ${res.status}${txt ? ': ' + txt : ''}`);
+      }
+
+      const data = await res.json();
+      clearInterval(stepTimer);
+      renderResults(data);
+
+    } catch (err) {
+      clearInterval(stepTimer);
+      let msg = err.message || 'Unknown error.';
+      if (
+        msg.toLowerCase().includes('failed to fetch') ||
+        msg.toLowerCase().includes('networkerror') ||
+        msg.toLowerCase().includes('load failed')
+      ) {
+        msg = 'Cannot reach the TracePixel API. ' +
+              'Ensure the server is running and CORS is enabled, then try again.';
+      }
+      showError(msg);
+    }
+  }
+
+  /* ── Render results ─────────────────────────────────────────────── */
+  function renderResults(data) {
+    const confidence = Math.min(100, Math.max(0, parseFloat(data.deepfake_confidence_score) || 0));
+    const verdict    = (data.verdict || '').toUpperCase().trim();
+    const isFake     = verdict === 'FAKE';
+
+    // Verdict text
+    const verdictEl = document.getElementById('verdict-text');
+    verdictEl.textContent  = verdict || 'N/A';
+    verdictEl.className    = `text-5xl tracking-widest ${isFake ? 'verdict-fake' : 'verdict-real'}`;
+    verdictEl.style.fontFamily = "'Share Tech Mono', monospace";
+
+    document.getElementById('verdict-sub').textContent = isFake
+      ? 'High probability of AI-generated manipulation detected.'
+      : 'Content appears authentic — no manipulation signature found.';
+
+    document.getElementById('report-time').textContent =
+      new Date().toLocaleTimeString('en-GB');
+
+    // Circular gauge  (circumference = 2π × 50 ≈ 314.16)
+    const CIRC  = 314.16;
+    const arc   = document.getElementById('gauge-arc');
+    const numEl = document.getElementById('gauge-num');
+    arc.style.stroke = isFake ? '#ff2255' : '#00ff9d';
+    numEl.style.color = isFake ? '#ff2255' : '#00ff9d';
+    arc.style.strokeDashoffset = CIRC;
+    numEl.textContent = '0%';
+
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        arc.style.strokeDashoffset = CIRC - (confidence / 100) * CIRC;
+        animateNumber(numEl, 0, confidence, 1500, v => `${v.toFixed(1)}%`);
+      }, 80);
+    });
+
+    // Progress bars
+    document.getElementById('pct-fake').textContent = `${confidence.toFixed(1)}%`;
+    document.getElementById('pct-real').textContent = `${(100 - confidence).toFixed(1)}%`;
+    document.getElementById('bar-fake').style.width = '0%';
+    document.getElementById('bar-real').style.width = '0%';
+
+    setTimeout(() => {
+      document.getElementById('bar-fake').style.width = `${confidence}%`;
+      document.getElementById('bar-real').style.width = `${Math.max(0, 100 - confidence)}%`;
+    }, 80);
+
+    // Stats
+    document.getElementById('stat-frames').textContent =
+      data.frames_analyzed !== undefined ? Number(data.frames_analyzed).toLocaleString() : 'N/A';
+    document.getElementById('stat-faces').textContent =
+      data.faces_detected !== undefined ? Number(data.faces_detected).toLocaleString() : 'N/A';
+
+    showSection('results-section');
+  }
+
+  /* ── Smooth number counter ──────────────────────────────────────── */
+  function animateNumber(el, from, to, duration, fmt) {
+    const start = performance.now();
+    (function tick(now) {
+      const t    = Math.min(1, (now - start) / duration);
+      const ease = 1 - Math.pow(1 - t, 3); // ease-out-cubic
+      el.textContent = fmt(from + (to - from) * ease);
+      if (t < 1) requestAnimationFrame(tick);
+    })(start);
+  }
+
+  /* ── Error display ──────────────────────────────────────────────── */
+  function showError(msg) {
+    document.getElementById('error-msg').textContent = msg;
+    showSection('error-section');
+  }
+
+  /* ── Reset ──────────────────────────────────────────────────────── */
+  function resetUI() {
+    selectedFile = null;
+    clearInterval(stepTimer);
+
+    document.getElementById('file-input').value = '';
+
+    const dz = document.getElementById('drop-zone');
+    dz.classList.remove('file-loaded', 'drag-over');
+
+    document.getElementById('text-primary').textContent = 'DROP VIDEO FILE HERE';
+    document.getElementById('text-secondary').classList.remove('hidden');
+    document.getElementById('icon-upload').classList.remove('hidden');
+    document.getElementById('file-info').classList.add('hidden');
+
+    document.getElementById('analyze-btn').disabled = true;
+
+    document.getElementById('gauge-arc').style.strokeDashoffset = '314.16';
+    document.getElementById('gauge-num').textContent = '0%';
+    document.getElementById('bar-fake').style.width = '0%';
+    document.getElementById('bar-real').style.width = '0%';
+
+    showSection('upload-section');
+  }
+</script>
+</body>
+</html>
